@@ -14,6 +14,8 @@ from typing import Any
 from typing import ClassVar
 from typing import cast
 
+import tomli_w
+
 from packaging.utils import canonicalize_name
 from poetry.core.constraints.version import Version
 from poetry.core.constraints.version import parse_constraint
@@ -22,15 +24,10 @@ from poetry.core.packages.package import Package
 from poetry.core.version.exceptions import InvalidVersionError
 from poetry.core.version.markers import parse_marker
 from poetry.core.version.requirements import InvalidRequirementError
-from tomlrt import AoT
-from tomlrt import Array
-from tomlrt import Document
-from tomlrt import Table
 
 from poetry.__version__ import __version__
 from poetry.packages.transitive_package_info import TransitivePackageInfo
 from poetry.packages.transitive_package_info import group_sort_key
-from poetry.toml.file import TOMLFile
 
 
 if TYPE_CHECKING:
@@ -210,38 +207,30 @@ class Locker:
 
     def _compute_lock_data(
         self, root: Package, packages: dict[Package, TransitivePackageInfo]
-    ) -> Document:
+    ) -> dict[str, Any]:
         package_specs = self._lock_packages(packages)
+
         # Retrieving hashes
         for package in package_specs:
-            file_entries = [
-                Table.inline(dict(sorted(f.items()))) for f in package["files"]
-            ]
-            package["files"] = Array(file_entries, multiline=bool(file_entries))
+            package["files"] = [dict(sorted(f.items())) for f in package["files"]]
 
-        lock = Document()
-        lock.preamble = (GENERATED_COMMENT,)
-        lock["package"] = AoT(package_specs)
+        lock: dict[str, Any] = {"package": package_specs}
 
         if root.extras:
-            lock["extras"] = Table.section(
-                {
-                    extra: sorted(dep.pretty_name for dep in deps)
-                    for extra, deps in sorted(root.extras.items())
-                }
-            )
-
-        lock["metadata"] = Table.section(
-            {
-                "lock-version": self._VERSION,
-                "python-versions": root.python_versions,
-                "content-hash": self._content_hash,
+            lock["extras"] = {
+                extra: sorted(dep.pretty_name for dep in deps)
+                for extra, deps in sorted(root.extras.items())
             }
-        )
+
+        lock["metadata"] = {
+            "lock-version": self._VERSION,
+            "python-versions": root.python_versions,
+            "content-hash": self._content_hash,
+        }
 
         return lock
 
-    def _should_write(self, lock: Document) -> bool:
+    def _should_write(self, lock: dict[str, Any]) -> bool:
         # if lock file exists: compare with existing lock data
         do_write = True
         if self.is_locked():
@@ -254,34 +243,10 @@ class Locker:
                 do_write = lock != lock_data
         return do_write
 
-    def _write_lock_data(self, data: Document) -> None:
-        if self.lock.exists():
-            # The following code is roughly equivalent to
-            # • lockfile = TOMLFile(self.lock)
-            # • lockfile.read()
-            # • lockfile.write(data)
-            # However, lockfile.read() takes more than half a second even
-            # for a modestly sized project like Poetry itself and the only reason
-            # for reading the lockfile is to determine the line endings. Thus,
-            # we do that part for ourselves here, which only takes about 10 ms.
-
-            # get original line endings
-            with open(self.lock, encoding="utf-8", newline="") as f:
-                line = f.readline()
-            linesep = "\r\n" if line.endswith("\r\n") else "\n"
-
-            # enforce original line endings
-            content = data.render()
-            if linesep == "\n":
-                content = content.replace("\r\n", "\n")
-            elif linesep == "\r\n":
-                content = re.sub(r"(?<!\r)\n", "\r\n", content)
-            with open(self.lock, "w", encoding="utf-8", newline="") as f:
-                f.write(content)
-
-        else:
-            lockfile = TOMLFile(self.lock)
-            lockfile.write(data)
+    def _write_lock_data(self, data: dict[str, Any]) -> None:
+        with self.lock.open("wb") as f:
+            f.write(f"# {GENERATED_COMMENT}\n\n".encode())
+            tomli_w.dump(data, f)
 
         self._lock_data = None
 
@@ -519,7 +484,7 @@ class Locker:
         ):
             dependencies.setdefault(dependency.pretty_name, [])
 
-            constraint = Table.inline()
+            constraint: dict[str, Any] = {}
 
             if dependency.is_directory():
                 dependency = cast("DirectoryDependency", dependency)
@@ -588,7 +553,7 @@ class Locker:
                 if not (marker := next(iter(markers))).is_any():
                     data["markers"] = str(marker)
             else:
-                data["markers"] = Table.inline()
+                data["markers"] = {}
                 for group, marker in sorted(
                     transitive_info.markers.items(),
                     key=lambda x: group_sort_key(x[0]),
@@ -604,20 +569,18 @@ class Locker:
         )
 
         if dependencies:
-            data["dependencies"] = Table.section()
+            data["dependencies"] = {}
             for dep_name, constraints in dependencies.items():
                 if len(constraints) == 1:
                     data["dependencies"][dep_name] = constraints[0]
                 else:
-                    data["dependencies"][dep_name] = Array(constraints, multiline=True)
+                    data["dependencies"][dep_name] = constraints
 
         if package.extras:
-            data["extras"] = Table.section(
-                {
-                    name: sorted(dep.to_pep_508(with_extras=False) for dep in deps)
-                    for name, deps in sorted(package.extras.items())
-                }
-            )
+            data["extras"] = {
+                name: sorted(dep.to_pep_508(with_extras=False) for dep in deps)
+                for name, deps in sorted(package.extras.items())
+            }
 
         if package.source_url:
             url = package.source_url
@@ -630,7 +593,7 @@ class Locker:
                     )
                 ).as_posix()
 
-            data["source"] = Table.section()
+            data["source"] = {}
 
             if package.source_type:
                 data["source"]["type"] = package.source_type
