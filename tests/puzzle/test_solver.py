@@ -5818,6 +5818,33 @@ def test_direct_dependency_with_extras_from_explicit_and_transitive_dependency2(
     )
 
 
+def test_locked_explicit_source_applies_to_unqualified_transitive_request(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+) -> None:
+    package.add_dependency(
+        Factory.create_dependency("a", {"version": ">0", "source": "explicit"})
+    )
+    package.add_dependency(get_dependency("b"))
+    b = Package("b", "1")
+    b.add_dependency(get_dependency("a", {"version": ">=1", "extras": ["x"]}))
+    repo.add_package(b)
+    explicit = Repository("explicit")
+    pool.add_repository(explicit, priority=Priority.EXPLICIT)
+    a = Package("a", "1.0", source_type="legacy", source_reference="explicit")
+    explicit.add_package(a)
+    searches = mocker.spy(pool, "find_packages")
+
+    solved = Solver(package, pool, [], [a.clone()], io).solve().get_solved_packages()
+
+    assert solved.keys() == {a, b}
+    # Neither ranking nor selecting a[x] should search for an unlocked version.
+    assert {call.args[0].name for call in searches.call_args_list} == {"b"}
+
+
 @pytest.mark.parametrize("locked", [False, True])
 def test_multiple_constraints_explicit_source_transitive_locked_use_latest(
     package: ProjectPackage,

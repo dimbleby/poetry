@@ -114,7 +114,10 @@ class ResolutionModel:
         self._solution = solution
         self._dependency_cache = DependencyCache(self._provider)
         self._priority = functools.cache(
-            lambda dep: self._dependency_cache.priority(dep, solution.decision_level)
+            lambda dep, source: self._dependency_cache.priority(
+                self._sources[dep.name].request(source, dep) if source else dep,
+                solution.decision_level,
+            )
         )
         self._reachability: dict[str, dict[BaseMarker, LabeledTerm]] = {}
         # For these packages we've ruled out versions assuming we knew
@@ -148,14 +151,22 @@ class ResolutionModel:
                 and dep.name not in self._sources
             )
         ]
-        return min(preferred or unsatisfied, key=self._priority)
+        return min(
+            preferred or unsatisfied,
+            key=lambda dep: self._priority(dep, self._selected_source(dep.name)),
+        )
 
-    def _source(self, name: str) -> LabeledTerm | None:
+    def _selected_source(self, name: str) -> LabeledTerm | None:
         sources = self._sources.get(name)
         if not sources or not sources.origins:
-            self._assumed_complete.add(name)
             return None
         return next(filter(self._solution.satisfies, sources.origins), sources.index)
+
+    def _source(self, name: str) -> LabeledTerm | None:
+        source = self._selected_source(name)
+        if source is None:
+            self._assumed_complete.add(name)
+        return source
 
     def _facts(
         self,

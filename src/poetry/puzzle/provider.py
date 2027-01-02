@@ -230,7 +230,6 @@ class Provider:
             frozenset(active_root_extras) if active_root_extras is not None else None
         )
 
-        self._explicit_sources: dict[str, list[Dependency]] = {}
         for locked_package in locked or []:
             self._locked[locked_package.name].append(
                 DependencyPackage(locked_package.to_dependency(), locked_package)
@@ -823,8 +822,6 @@ class Provider:
         dependencies = self._resolve_duplicates(package, dependencies, active_extras)
 
         package = package.with_dependency_groups([], only=True)
-        if is_root:
-            self._explicit_sources.clear()
         for dep in dependencies:
             marker = _apply_active_extras(dep.marker, active_extras)
             if not self._is_relevant_marker(solve_marker.intersect(marker)):
@@ -837,32 +834,10 @@ class Provider:
                 dep.transitive_marker = transitive_marker
 
             package.add_dependency(dep)
-            if is_root and dep.source_name:
-                self._explicit_sources.setdefault(dep.name, []).append(dep)
         for dep in inactive:
             package.add_dependency(dep)
 
         return DependencyPackage(dependency, package)
-
-    def with_explicit_source(self, dependency: Dependency) -> Dependency:
-        pins = self._explicit_sources.get(dependency.name)
-        if not pins or dependency.source_name or dependency.is_direct_origin():
-            return dependency
-
-        scope = self.branch.marker.intersect(dependency.transitive_marker)
-        sources = {
-            pin.source_name
-            for pin in pins
-            if self._is_relevant_marker(
-                scope.intersect(
-                    _apply_active_extras(pin.marker, self._active_root_extras)
-                )
-            )
-        }
-        if len(sources) == 1:
-            dependency = dependency.clone()
-            dependency.source_name = sources.pop()
-        return dependency
 
     def _resolve_duplicates(
         self,
@@ -996,7 +971,6 @@ class Provider:
         if dependency.name in self._use_latest:
             return None
 
-        dependency = self.with_explicit_source(dependency)
         locked = self._locked.get(dependency.name, [])
         for dependency_package in locked:
             package = dependency_package.package
